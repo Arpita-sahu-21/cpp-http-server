@@ -1,0 +1,7 @@
+# Compiled program
+server
+a.out
+*.o
+
+# Editor settings
+.vscode/
