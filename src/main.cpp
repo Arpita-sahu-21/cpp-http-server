@@ -13,6 +13,9 @@ int main() {
     }
     std::cout << "Socket created! fd = " << server_fd << std::endl;
 
+        // Allow reusing the port right away after restarting
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
         // 2. Fill in the address form
     sockaddr_in address{};
     address.sin_family = AF_INET;          // IPv4
@@ -26,6 +29,39 @@ int main() {
         return 1;
     }
     std::cout << "Bound to port 8080!" << std::endl;
+
+        // 3. Turn the ringer on
+    if (listen(server_fd, 5) == -1) {
+        perror("listen failed");
+        return 1;
+    }
+    std::cout << "Listening for connections..." << std::endl;
+
+        // 4. Wait for a call and pick up
+    int client_fd = accept(server_fd, nullptr, nullptr);
+    if (client_fd == -1) {
+        perror("accept failed");
+        return 1;
+    }
+    std::cout << "Client connected! client_fd = " << client_fd << std::endl;
+
+    // 5. Listen to the client, then reply with the same message
+    
+        // 5. Keep echoing until the client hangs up
+    char buffer[1024];
+    while (true) {
+        ssize_t bytes = read(client_fd, buffer, sizeof(buffer));
+        if (bytes <= 0) {
+            std::cout << "Client disconnected." << std::endl;
+            break;
+        }
+        std::cout << "Client said: ";
+        std::cout.write(buffer, bytes);
+        write(client_fd, buffer, bytes);
+    }
+
+    close(client_fd);   // hang up with this client
+
     close(server_fd);
     return 0;
 }
