@@ -2,7 +2,8 @@
 #include <sys/socket.h>   // socket(), bind(), listen(), accept()
 #include <netinet/in.h>   // sockaddr_in, htons(), INADDR_ANY
 #include <unistd.h>       // close(), read(), write()
-#include <cstdio>         // perror()
+#include <cstdio>
+#include <string>        // perror
 
 int main() {
     // 1. Create a socket
@@ -47,17 +48,26 @@ int main() {
         }
         std::cout << "Client connected! client_fd = " << client_fd << std::endl;
 
-        // 5. Echo until this client hangs up
-        char buffer[1024];
-        while (true) {
-            ssize_t bytes = read(client_fd, buffer, sizeof(buffer));
-            if (bytes <= 0) {
-                std::cout << "Client disconnected." << std::endl;
-                break;
-            }
-            std::cout << "Client said: ";
+        
+        // 5. Read the browser's request
+        char buffer[4096];
+
+        ssize_t bytes = read(client_fd, buffer, sizeof(buffer));
+        if (bytes > 0) {
+            std::cout << "Request:\n";
             std::cout.write(buffer, bytes);
-            write(client_fd, buffer, bytes);
+
+            // 6. Send an HTTP response
+            std::string body = "<h1>Hello from my server!</h1>";
+            std::string response =
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/html\r\n"
+                "Content-Length: " + std::to_string(body.size()) + "\r\n"
+                "Connection: close\r\n"
+                "\r\n" +
+                body;
+
+            write(client_fd, response.c_str(), response.size());
         }
 
         close(client_fd);   // hang up with THIS client, go back to waiting
