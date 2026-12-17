@@ -1,5 +1,6 @@
 # Compiled program
 server
+client
 a.out
 *.o
 
