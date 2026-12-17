@@ -57,10 +57,33 @@ int main() {
             std::cout << "Request:\n";
             std::cout.write(buffer, bytes);
 
+            std::string request(buffer, bytes);                                    // NEW
+            size_t first_space = request.find(' ');                                // NEW
+            size_t second_space = request.find(' ', first_space + 1);              // NEW
+            std::string path = request.substr(first_space + 1,                     // NEW
+                                              second_space - first_space - 1);     // NEW
+            std::cout << ">>> Path: " << path << std::endl;
+
             // 6. Send an HTTP response
-            std::string body = "<h1>Hello from my server!</h1>";
+                        // 6. Pick the page based on the path
+            std::string status;
+            std::string body;
+
+            if (path == "/") {
+                status = "200 OK";
+                body = "<h1>Home page</h1><p>Welcome to my C++ server!</p>";
+            } else if (path == "/hello") {
+                status = "200 OK";
+                body = "<h1>Hello page</h1><p>Hi Arpita!</p>";
+            } else {
+                status = "404 Not Found";
+                body = "<h1>404 - Page not found</h1>";
+            }
+
+            // 7. Send the HTTP response
             std::string response =
-                "HTTP/1.1 200 OK\r\n"
+                "HTTP/1.1 " + status + "\r\n"
+                
                 "Content-Type: text/html\r\n"
                 "Content-Length: " + std::to_string(body.size()) + "\r\n"
                 "Connection: close\r\n"
