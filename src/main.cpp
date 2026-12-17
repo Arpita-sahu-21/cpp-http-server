@@ -3,7 +3,9 @@
 #include <netinet/in.h>   // sockaddr_in, htons(), INADDR_ANY
 #include <unistd.h>       // close(), read(), write()
 #include <cstdio>
-#include <string>        // perror
+#include <string> 
+#include <fstream>   // to open and read files
+#include <sstream>   // to load a whole file into a string       // perror
 
 int main() {
     // 1. Create a socket
@@ -66,24 +68,35 @@ int main() {
 
             // 6. Send an HTTP response
                         // 6. Pick the page based on the path
+                        // 6. Turn the path into a file name
+            std::string file_path;
+            if (path == "/") {
+                file_path = "public/index.html";   // home page
+            } else {
+                file_path = "public" + path;       // e.g. "/about.html" → "public/about.html"
+            }
+
+            // 7. Try to open the file
             std::string status;
             std::string body;
+            std::ifstream file(file_path);
 
-            if (path == "/") {
+            if (file) {
+                // Found it: read the whole file into body
+                std::stringstream contents;
+                contents << file.rdbuf();
+                body = contents.str();
                 status = "200 OK";
-                body = "<h1>Home page</h1><p>Welcome to my C++ server!</p>";
-            } else if (path == "/hello") {
-                status = "200 OK";
-                body = "<h1>Hello page</h1><p>Hi Arpita!</p>";
             } else {
-                status = "404 Not Found";
+                // Not found
                 body = "<h1>404 - Page not found</h1>";
+                status = "404 Not Found";
             }
 
             // 7. Send the HTTP response
             std::string response =
                 "HTTP/1.1 " + status + "\r\n"
-                
+
                 "Content-Type: text/html\r\n"
                 "Content-Length: " + std::to_string(body.size()) + "\r\n"
                 "Connection: close\r\n"
