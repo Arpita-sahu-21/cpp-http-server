@@ -66,6 +66,20 @@ int main() {
                                               second_space - first_space - 1);     // NEW
             std::cout << ">>> Path: " << path << std::endl;
 
+                        // SECURITY: block path traversal ("../" tricks)
+            if (path.find("..") != std::string::npos) {
+                std::string body = "<h1>403 - Forbidden</h1>";
+                std::string response =
+                    "HTTP/1.1 403 Forbidden\r\n"
+                    "Content-Type: text/html\r\n"
+                    "Content-Length: " + std::to_string(body.size()) + "\r\n"
+                    "Connection: close\r\n"
+                    "\r\n" + body;
+                write(client_fd, response.c_str(), response.size());
+                close(client_fd);
+                continue;   // skip the rest, wait for the next client
+            }
+
             // 6. Send an HTTP response
                         // 6. Pick the page based on the path
                         // 6. Turn the path into a file name
