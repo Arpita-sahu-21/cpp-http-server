@@ -2,11 +2,15 @@
 #include <string>
 #include <fstream>        // ifstream: read files
 #include <sstream>        // stringstream: load a whole file into a string
+#include <chrono>         // NEW: measure how long a request takes
+#include <ctime>          // NEW: current date and time for the log
 #include <sys/socket.h>   // socket(), bind(), listen(), accept(), setsockopt()
 #include <sys/time.h>     // timeval
 #include <netinet/in.h>   // sockaddr_in, htons(), INADDR_ANY
+#include <arpa/inet.h>    // inet_ntop()
 #include <unistd.h>       // read(), write(), close()
-#include <cstdio>         // perror()
+#include <cstdio> 
+#include <iomanip>        // perror()
 
 // Pick the right Content-Type based on the file extension
 std::string get_content_type(const std::string& file_path) {
@@ -26,7 +30,7 @@ std::string get_content_type(const std::string& file_path) {
     return "application/octet-stream";
 }
 
-// NEW: build and send a complete HTTP response in one place
+// Build and send a complete HTTP response
 void send_response(int client_fd, const std::string& status,
                    const std::string& content_type, const std::string& body) {
     std::string response =
@@ -37,6 +41,70 @@ void send_response(int client_fd, const std::string& status,
         "\r\n" +
         body;
     write(client_fd, response.c_str(), response.size());
+}
+
+// NEW: current time as text, e.g. "2026-12-21 00:35:10"
+std::string current_time() {
+    std::time_t now = std::time(nullptr);
+    char text[20];
+    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+    return text;
+}
+
+// NEW: handle one client from start to finish.
+// Fills in `path` and returns the status that was sent (for the log).
+std::string handle_client(int client_fd, std::string& path) {
+    // Read the request
+    char buffer[4096];
+    ssize_t bytes = read(client_fd, buffer, sizeof(buffer));
+    if (bytes <= 0) {
+        return "(no request: timeout or closed)";
+    }
+
+    // Extract the path (between the 1st and 2nd space)
+    std::string request(buffer, bytes);
+    size_t first_space = request.find(' ');
+    size_t second_space = (first_space == std::string::npos)
+                          ? std::string::npos
+                          : request.find(' ', first_space + 1);
+
+    if (first_space == std::string::npos || second_space == std::string::npos) {
+        send_response(client_fd, "400 Bad Request", "text/html",
+                      "<h1>400 - Bad Request</h1>");
+        return "400 Bad Request";
+    }
+
+    path = request.substr(first_space + 1, second_space - first_space - 1);
+
+    if (path.empty() || path[0] != '/') {
+        send_response(client_fd, "400 Bad Request", "text/html",
+                      "<h1>400 - Bad Request</h1>");
+        return "400 Bad Request";
+    }
+
+    // SECURITY: block path traversal ("../" tricks)
+    if (path.find("..") != std::string::npos) {
+        send_response(client_fd, "403 Forbidden", "text/html",
+                      "<h1>403 - Forbidden</h1>");
+        return "403 Forbidden";
+    }
+
+    // Turn the path into a file name inside public/
+    std::string file_path = (path == "/") ? "public/index.html"
+                                          : "public" + path;
+
+    // Send the file, or a 404 page
+    std::ifstream file(file_path, std::ios::binary);
+    if (!file) {
+        send_response(client_fd, "404 Not Found", "text/html",
+                      "<h1>404 - Page not found</h1>");
+        return "404 Not Found";
+    }
+
+    std::stringstream contents;
+    contents << file.rdbuf();
+    send_response(client_fd, "200 OK", get_content_type(file_path), contents.str());
+    return "200 OK";
 }
 
 int main() {
@@ -71,77 +139,37 @@ int main() {
 
     // 4. Serve clients forever, one at a time
     while (true) {
-        int client_fd = accept(server_fd, nullptr, nullptr);
+        sockaddr_in client_addr{};
+        socklen_t client_len = sizeof(client_addr);
+        int client_fd = accept(server_fd, (sockaddr*)&client_addr, &client_len);
         if (client_fd == -1) {
             perror("accept failed");
             continue;
         }
+
+        // Caller ID: the client's IP as text
+        char client_ip[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
 
         // Don't wait forever: give up on silent clients after 5 seconds
         timeval timeout{};
         timeout.tv_sec = 5;
         setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-        // 5. Read the request
-        char buffer[4096];
-        ssize_t bytes = read(client_fd, buffer, sizeof(buffer));
-        if (bytes <= 0) {                       // NEW: silent, timed out, or hung up
-            close(client_fd);
-            continue;
-        }
+        // NEW: time the whole request
+        auto start = std::chrono::steady_clock::now();
 
-        // 6. Extract the path (between the 1st and 2nd space)
-        std::string request(buffer, bytes);
-        size_t first_space = request.find(' ');
-        size_t second_space = (first_space == std::string::npos)
-                              ? std::string::npos
-                              : request.find(' ', first_space + 1);
-
-        // NEW: reject anything that doesn't look like "METHOD /path VERSION"
-        if (first_space == std::string::npos || second_space == std::string::npos) {
-            send_response(client_fd, "400 Bad Request", "text/html",
-                          "<h1>400 - Bad Request</h1>");
-            close(client_fd);
-            continue;
-        }
-
-        std::string path = request.substr(first_space + 1,
-                                          second_space - first_space - 1);
-        std::cout << ">>> Path: " << path << std::endl;
-
-        // NEW: a valid path must start with "/"
-        if (path.empty() || path[0] != '/') {
-            send_response(client_fd, "400 Bad Request", "text/html",
-                          "<h1>400 - Bad Request</h1>");
-            close(client_fd);
-            continue;
-        }
-
-        // SECURITY: block path traversal ("../" tricks)
-        if (path.find("..") != std::string::npos) {
-            send_response(client_fd, "403 Forbidden", "text/html",
-                          "<h1>403 - Forbidden</h1>");
-            close(client_fd);
-            continue;
-        }
-
-        // 7. Turn the path into a file name inside public/
-        std::string file_path = (path == "/") ? "public/index.html"
-                                              : "public" + path;
-
-        // 8. Send the file, or a 404 page
-        std::ifstream file(file_path, std::ios::binary);
-        if (file) {
-            std::stringstream contents;
-            contents << file.rdbuf();
-            send_response(client_fd, "200 OK", get_content_type(file_path),
-                          contents.str());
-        } else {
-            send_response(client_fd, "404 Not Found", "text/html",
-                          "<h1>404 - Page not found</h1>");
-        }
-
+        std::string path = "-";
+        std::string status = handle_client(client_fd, path);
         close(client_fd);
+
+        auto end = std::chrono::steady_clock::now();
+        double ms = std::chrono::duration<double, std::milli>(end - start).count();
+
+        // NEW: one log line per request
+        std::cout << "[" << current_time() << "] " << client_ip
+                  << " " << path << " -> " << status
+                  << " (" << std::fixed << std::setprecision(2) << ms << " ms)" << std::endl;
     }
 
     close(server_fd);
