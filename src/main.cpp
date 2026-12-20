@@ -2,7 +2,8 @@
 #include <string>
 #include <fstream>        // ifstream: read files
 #include <sstream>        // stringstream: load a whole file into a string
-#include <sys/socket.h>   // socket(), bind(), listen(), accept()
+#include <sys/socket.h>   // socket(), bind(), listen(), accept(), setsockopt()
+#include <sys/time.h>     // timeval
 #include <netinet/in.h>   // sockaddr_in, htons(), INADDR_ANY
 #include <unistd.h>       // read(), write(), close()
 #include <cstdio>         // perror()
@@ -23,6 +24,19 @@ std::string get_content_type(const std::string& file_path) {
     if (ext == ".ico")  return "image/x-icon";
     if (ext == ".txt")  return "text/plain";
     return "application/octet-stream";
+}
+
+// NEW: build and send a complete HTTP response in one place
+void send_response(int client_fd, const std::string& status,
+                   const std::string& content_type, const std::string& body) {
+    std::string response =
+        "HTTP/1.1 " + status + "\r\n"
+        "Content-Type: " + content_type + "\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\n"
+        "Connection: close\r\n"
+        "\r\n" +
+        body;
+    write(client_fd, response.c_str(), response.size());
 }
 
 int main() {
@@ -63,64 +77,68 @@ int main() {
             continue;
         }
 
+        // Don't wait forever: give up on silent clients after 5 seconds
+        timeval timeout{};
+        timeout.tv_sec = 5;
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
         // 5. Read the request
         char buffer[4096];
         ssize_t bytes = read(client_fd, buffer, sizeof(buffer));
-        if (bytes > 0) {
-            // 6. Extract the path (between the 1st and 2nd space)
-            std::string request(buffer, bytes);
-            size_t first_space = request.find(' ');
-            size_t second_space = request.find(' ', first_space + 1);
-            std::string path = request.substr(first_space + 1,
-                                              second_space - first_space - 1);
-            std::cout << ">>> Path: " << path << std::endl;
+        if (bytes <= 0) {                       // NEW: silent, timed out, or hung up
+            close(client_fd);
+            continue;
+        }
 
-            // SECURITY: block path traversal ("../" tricks)
-            if (path.find("..") != std::string::npos) {
-                std::string body = "<h1>403 - Forbidden</h1>";
-                std::string response =
-                    "HTTP/1.1 403 Forbidden\r\n"
-                    "Content-Type: text/html\r\n"
-                    "Content-Length: " + std::to_string(body.size()) + "\r\n"
-                    "Connection: close\r\n"
-                    "\r\n" + body;
-                write(client_fd, response.c_str(), response.size());
-                close(client_fd);
-                continue;
-            }
+        // 6. Extract the path (between the 1st and 2nd space)
+        std::string request(buffer, bytes);
+        size_t first_space = request.find(' ');
+        size_t second_space = (first_space == std::string::npos)
+                              ? std::string::npos
+                              : request.find(' ', first_space + 1);
 
-            // 7. Turn the path into a file name inside public/
-            std::string file_path = (path == "/") ? "public/index.html"
-                                                  : "public" + path;
+        // NEW: reject anything that doesn't look like "METHOD /path VERSION"
+        if (first_space == std::string::npos || second_space == std::string::npos) {
+            send_response(client_fd, "400 Bad Request", "text/html",
+                          "<h1>400 - Bad Request</h1>");
+            close(client_fd);
+            continue;
+        }
 
-            // 8. Read the file, or prepare a 404 page
-            std::string status;
-            std::string body;
-            std::ifstream file(file_path, std::ios::binary);
-            if (file) {
-                std::stringstream contents;
-                contents << file.rdbuf();
-                body = contents.str();
-                status = "200 OK";
-            } else {
-                body = "<h1>404 - Page not found</h1>";
-                status = "404 Not Found";
-            }
+        std::string path = request.substr(first_space + 1,
+                                          second_space - first_space - 1);
+        std::cout << ">>> Path: " << path << std::endl;
 
-            // 9. Pick the Content-Type (404 page is always HTML)
-            std::string content_type = (status == "200 OK")
-                                       ? get_content_type(file_path)
-                                       : "text/html";
+        // NEW: a valid path must start with "/"
+        if (path.empty() || path[0] != '/') {
+            send_response(client_fd, "400 Bad Request", "text/html",
+                          "<h1>400 - Bad Request</h1>");
+            close(client_fd);
+            continue;
+        }
 
-            // 10. Send the HTTP response
-            std::string response =
-                "HTTP/1.1 " + status + "\r\n"
-                "Content-Type: " + content_type + "\r\n"
-                "Content-Length: " + std::to_string(body.size()) + "\r\n"
-                "Connection: close\r\n"
-                "\r\n" +
-                body;
-            write(client_fd, response.c_str(), response.size());
+        // SECURITY: block path traversal ("../" tricks)
+        if (path.find("..") != std::string::npos) {
+            send_response(client_fd, "403 Forbidden", "text/html",
+                          "<h1>403 - Forbidden</h1>");
+            close(client_fd);
+            continue;
+        }
+
+        // 7. Turn the path into a file name inside public/
+        std::string file_path = (path == "/") ? "public/index.html"
+                                              : "public" + path;
+
+        // 8. Send the file, or a 404 page
+        std::ifstream file(file_path, std::ios::binary);
+        if (file) {
+            std::stringstream contents;
+            contents << file.rdbuf();
+            send_response(client_fd, "200 OK", get_content_type(file_path),
+                          contents.str());
+        } else {
+            send_response(client_fd, "404 Not Found", "text/html",
+                          "<h1>404 - Page not found</h1>");
         }
 
         close(client_fd);
