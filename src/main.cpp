@@ -10,7 +10,9 @@
 #include <arpa/inet.h>    // inet_ntop()
 #include <unistd.h>       // read(), write(), close()
 #include <cstdio> 
-#include <iomanip>        // perror()
+#include <iomanip>   
+#include <thread>
+#include <mutex>          // std::mutex, std::lock_guard         // std::thread     // perror()
 
 // Pick the right Content-Type based on the file extension
 std::string get_content_type(const std::string& file_path) {
@@ -107,6 +109,31 @@ std::string handle_client(int client_fd, std::string& path) {
     return "200 OK";
 }
 
+// Only one thread may print to the log at a time
+std::mutex log_mutex;
+
+// Runs in its own thread: serve one client from start to finish, then log it
+void serve_client(int client_fd, std::string client_ip) {
+    // Don't wait forever: give up on silent clients after 5 seconds
+    timeval timeout{};
+    timeout.tv_sec = 5;
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+    auto start = std::chrono::steady_clock::now();
+
+    std::string path = "-";
+    std::string status = handle_client(client_fd, path);
+    close(client_fd);
+
+    auto end = std::chrono::steady_clock::now();
+    double ms = std::chrono::duration<double, std::milli>(end - start).count();
+
+    std::lock_guard<std::mutex> lock(log_mutex);     // NEW: take the key 🔑
+    std::cout << "[" << current_time() << "] " << client_ip
+              << " " << path << " -> " << status
+              << " (" << std::fixed << std::setprecision(2) << ms << " ms)" << std::endl;
+}                                                     // key given back automatically here
+
 int main() {
     // 1. Create the listening socket
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -138,7 +165,7 @@ int main() {
     std::cout << "Server running on http://localhost:8080" << std::endl;
 
     // 4. Serve clients forever, one at a time
-    while (true) {
+        while (true) {
         sockaddr_in client_addr{};
         socklen_t client_len = sizeof(client_addr);
         int client_fd = accept(server_fd, (sockaddr*)&client_addr, &client_len);
@@ -147,29 +174,12 @@ int main() {
             continue;
         }
 
-        // Caller ID: the client's IP as text
         char client_ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
 
-        // Don't wait forever: give up on silent clients after 5 seconds
-        timeval timeout{};
-        timeout.tv_sec = 5;
-        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-
-        // NEW: time the whole request
-        auto start = std::chrono::steady_clock::now();
-
-        std::string path = "-";
-        std::string status = handle_client(client_fd, path);
-        close(client_fd);
-
-        auto end = std::chrono::steady_clock::now();
-        double ms = std::chrono::duration<double, std::milli>(end - start).count();
-
-        // NEW: one log line per request
-        std::cout << "[" << current_time() << "] " << client_ip
-                  << " " << path << " -> " << status
-                  << " (" << std::fixed << std::setprecision(2) << ms << " ms)" << std::endl;
+        // Hand this client to a new worker thread, then go straight back to accept()
+        std::thread worker(serve_client, client_fd, std::string(client_ip));
+        worker.detach();
     }
     close(server_fd);
     return 0;
