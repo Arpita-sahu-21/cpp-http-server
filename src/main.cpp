@@ -171,7 +171,6 @@ int main() {
                   << " " << path << " -> " << status
                   << " (" << std::fixed << std::setprecision(2) << ms << " ms)" << std::endl;
     }
-
     close(server_fd);
     return 0;
 }
