@@ -12,7 +12,10 @@
 #include <cstdio> 
 #include <iomanip>   
 #include <thread>
-#include <mutex>          // std::mutex, std::lock_guard         // std::thread     // perror()
+#include <mutex>  
+#include <queue>              // std::queue
+#include <condition_variable> // std::condition_variable
+#include <vector>             // std::vector        // std::mutex, std::lock_guard         // std::thread     // perror()
 
 // Pick the right Content-Type based on the file extension
 std::string get_content_type(const std::string& file_path) {
@@ -132,7 +135,27 @@ void serve_client(int client_fd, std::string client_ip) {
     std::cout << "[" << current_time() << "] " << client_ip
               << " " << path << " -> " << status
               << " (" << std::fixed << std::setprecision(2) << ms << " ms)" << std::endl;
-}                                                     // key given back automatically here
+}       
+
+// key given back // ---------- Thread pool ----------
+std::queue<std::pair<int, std::string>> client_queue;  // waiting clients: (fd, ip)
+std::mutex queue_mutex;                                 // 🔒 protects the queue
+std::condition_variable queue_cv;                       // 🔔 the doorbell
+
+// Each worker runs this forever: wait for a client, serve it, repeat
+void worker_loop() {
+    while (true) {
+        std::pair<int, std::string> client;
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex);              // take the key 🔒
+            queue_cv.wait(lock, [] { return !client_queue.empty(); });  // sleep 😴 until there's work
+            client = client_queue.front();                              // take the first client
+            client_queue.pop();
+        }                                                               // key returned here 🔓
+        serve_client(client.first, client.second);                      // serve OUTSIDE the lock
+    }
+}
+
 
 int main() {
     // 1. Create the listening socket
@@ -164,6 +187,14 @@ int main() {
     }
     std::cout << "Server running on http://localhost:8080" << std::endl;
 
+        // Hire a fixed team of workers once, at startup
+    const int NUM_WORKERS = 4;
+    std::vector<std::thread> workers;
+    for (int i = 0; i < NUM_WORKERS; i++) {
+        workers.emplace_back(worker_loop);
+    }
+    std::cout << "Thread pool started with " << NUM_WORKERS << " workers" << std::endl;
+
     // 4. Serve clients forever, one at a time
         while (true) {
         sockaddr_in client_addr{};
@@ -177,9 +208,12 @@ int main() {
         char client_ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
 
-        // Hand this client to a new worker thread, then go straight back to accept()
-        std::thread worker(serve_client, client_fd, std::string(client_ip));
-        worker.detach();
+        // Put the client in the queue and ring the doorbell
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            client_queue.push({client_fd, std::string(client_ip)});
+        }
+        queue_cv.notify_one();
     }
     close(server_fd);
     return 0;
